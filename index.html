@@ -1,0 +1,1208 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+    getAuth, 
+    signInAnonymously, 
+    signInWithCustomToken, 
+    onAuthStateChanged 
+} from 'firebase/auth';
+import { 
+    getFirestore, 
+    doc, 
+    onSnapshot, 
+    collection, 
+    query, 
+    addDoc, 
+    updateDoc, 
+    getDoc,
+    serverTimestamp,
+    setDoc
+} from 'firebase/firestore';
+
+// --- KONSTANTA & DATA PRODUK ---
+const PRIMARY_COLOR = 'pink-600';
+const BG_COLOR = 'pink-50';
+
+// Kredensial Penjual
+const SELLER_USERNAME = 'esjellyenak';
+const SELLER_PASSWORD = 'esjellyenak';
+
+// Nomor WhatsApp default
+const WHATSAPP_QR_LINK = 'https://wa.me/qr/KEYOTRTSZA3SP1'; 
+// !!! PESAN AWAL DENGAN KATA-KATA YANG DIMINTA !!!
+const WHATSAPP_INITIAL_MESSAGE = 'Halo Putri, aku mau pesan es jelly';
+
+const PRODUCTS = [
+    { 
+        id: 1, 
+        name: 'Es Jelly Strawberry', 
+        price: 6000, 
+        icon: '🍓', 
+        img: 'https://img-global.cpcdn.com/recipes/3e25edca9a76599f/680x781cq80/27strawberry-jelly-drink-foto-resep-utama.jpg', 
+        color: 'text-red-500' 
+    },
+    { 
+        id: 2, 
+        name: 'Es Jelly Mangga', 
+        price: 6000, 
+        icon: '🥭', 
+        img: 'https://img-global.cpcdn.com/recipes/263b1aaeeca3880d/680x781cq80/es-jelly-mangga-foto-resep-utama.jpg', 
+        color: 'text-yellow-500' 
+    },
+    { 
+        id: 3, 
+        name: 'Es Jelly Taro', 
+        price: 6000, 
+        icon: '🍠', 
+        img: 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTSmxiXohPGp5P4CZYk4BnJcqq9pSmfkmu7Ow&s', 
+        color: 'text-purple-500' 
+    },
+    { 
+        id: 4, 
+        name: 'Es Jelly Coklat', 
+        price: 6000, 
+        icon: '🍫', 
+        img: 'https://img-global.cpcdn.com/recipes/72465c91a2d28564/680x781f0.5_0.568655_1.0q80/es-jelly-lumut-coklat-foto-resep-utama.jpg', 
+        color: 'text-amber-700' 
+    },
+];
+
+const E_WALLETS = [
+    { name: 'DANA', icon: '💰', color: 'bg-blue-600' },
+    { name: 'ShopeePay', icon: '🧡', color: 'bg-orange-500' },
+    { name: 'GoPay', icon: '💚', color: 'bg-green-500' },
+    { name: 'OVO', icon: '💜', color: 'bg-purple-600' },
+];
+
+const BANK_TRANSFERS = [
+    { name: 'BCA', icon: '🏦', number: '1234567890', owner: 'Jellylicious Store' },
+    { name: 'Mandiri', icon: '🏦', number: '0987654321', owner: 'Jellylicious Store' },
+    { name: 'BNI', icon: '🏦', number: '1918780672', owner: 'Putri Arini Azalia' },
+];
+
+// Opsi Kurir Pengiriman (Semua GRATIS ONGKIR)
+const COURIERS = [
+    { name: 'J&T Express', icon: '🚀', fee: 0 },
+    { name: 'JNT', icon: '📦', fee: 0 },
+    { name: 'JNE', icon: '🚚', fee: 0 },
+    { name: 'SiCepat', icon: '⚡', fee: 0 },
+];
+
+// Fungsi Pembantu
+const formatRupiah = (number) => {
+    return new Intl.NumberFormat('id-ID', {
+        style: 'currency',
+        currency: 'IDR',
+        minimumFractionDigits: 0,
+    }).format(number);
+};
+
+// Fungsi utility untuk mendapatkan detail pembayaran
+const getPaymentDetails = (methodName) => {
+    const bankDetails = BANK_TRANSFERS.find(m => m.name === methodName);
+    if (bankDetails) return { type: 'bank', ...bankDetails };
+
+    const eWalletDetails = E_WALLETS.find(m => m.name === methodName);
+    if (eWalletDetails) {
+        return { 
+            type: 'ewallet', 
+            name: methodName, 
+            icon: eWalletDetails.icon, 
+            qrName: 'Esya Maharani', 
+            qrPhone: '089636424124' 
+        };
+    }
+    return null;
+};
+
+// --- KOMPONEN UI DASAR ---
+
+const Icon = ({ path, className = "w-6 h-6" }) => (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={path} />
+    </svg>
+);
+
+const AppHeader = ({ currentView, setView, cartItemCount, userRole, setUserRole }) => (
+    <header className={`sticky top-0 z-10 bg-white border-b border-${PRIMARY_COLOR}/30 shadow-md`}>
+        <div className="max-w-xl mx-auto flex justify-between items-center p-4">
+            <h1 className={`text-2xl font-bold text-${PRIMARY_COLOR} tracking-wider`}>
+                Jellylicious
+            </h1>
+            <div className="flex space-x-2 sm:space-x-4 items-center">
+                {userRole === 'buyer' && (
+                    <>
+                        <NavButton label="Beranda" viewName="home" currentView={currentView} setView={setView} iconPath="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" />
+                        <NavButton label="Riwayat" viewName="history" currentView={currentView} setView={setView} iconPath="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                        <button 
+                            onClick={() => setView('cart')} 
+                            className={`relative p-2 rounded-full transition ${currentView === 'cart' ? `bg-${PRIMARY_COLOR}/10 text-${PRIMARY_COLOR}` : 'text-gray-500 hover:text-gray-700'}`}
+                            aria-label="Keranjang Belanja"
+                        >
+                            <Icon path="M3 3h2l.4 2M7 13h10l4-8H5.4M7 13L5.4 5M7 13l-2.293 2.293c-.63.63-.184 1.707.707 1.707H17m0 0a2 2 0 100 4 2 2 0 000-4zm-8 2a2 2 0 11-4 0 2 2 0 014 0z" />
+                            {cartItemCount > 0 && (
+                                <span className={`absolute top-0 right-0 inline-flex items-center justify-center px-2 py-1 text-xs font-bold leading-none text-white transform translate-x-1/2 -translate-y-1/2 bg-red-600 rounded-full`}>
+                                    {cartItemCount}
+                                </span>
+                            )}
+                        </button>
+                    </>
+                )}
+
+                {userRole === 'seller' && (
+                    <NavButton label="Dasbor" viewName="seller" currentView={currentView} setView={setView} iconPath="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2l-1 5a1 1 0 001.447.894l4.553-2.276 4.553 2.276A1 1 0 0017 19l-1-5h2a2 2 0 002-2V9a2 2 0 00-2-2z" />
+                )}
+
+                {userRole && (
+                    <button 
+                        onClick={() => setUserRole(null)}
+                        className="text-xs text-gray-500 hover:text-red-500 p-2 rounded-md transition flex items-center"
+                    >
+                        <Icon path="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3v-4a3 3 0 013-3h4a3 3 0 013 3v1" className="w-4 h-4 mr-1"/>
+                        Keluar
+                    </button>
+                )}
+            </div>
+        </div>
+    </header>
+);
+
+const NavButton = ({ label, viewName, currentView, setView, iconPath }) => (
+    <button
+        onClick={() => setView(viewName)}
+        className={`flex flex-col items-center text-xs p-1 rounded-md transition ${
+            currentView === viewName 
+                ? `text-${PRIMARY_COLOR} font-semibold` 
+                : 'text-gray-500 hover:text-gray-700'
+        }`}
+    >
+        <Icon path={iconPath} className="w-5 h-5" />
+        <span className="hidden sm:block mt-1">{label}</span>
+    </button>
+);
+
+
+const AppFooter = () => (
+    <footer className={`bg-${PRIMARY_COLOR} p-4 text-white mt-8 text-center text-xs`}>
+        <p className="font-semibold mb-1">Kelompok 2 XII-I</p>
+        <p>1. Adesti Nuraini Putri</p>
+        <p>2. Esya Maharani</p>
+        <p>3. Putri Arini Azalia</p>
+    </footer>
+);
+
+// --- LOGIC UTAMA FIREBASE/REACT ---
+
+const App = () => {
+    // --- STATE UTAMA ---
+    const [db, setDb] = useState(null);
+    const [auth, setAuth] = useState(null);
+    const [userId, setUserId] = useState(null);
+    const [isAuthReady, setIsAuthReady] = useState(false);
+    
+    // State Peran
+    const [userRole, setUserRole] = useState(null); // null, 'buyer', 'seller'
+    const [buyerDetails, setBuyerDetails] = useState({ userName: '', phoneNumber: '', address: '' });
+
+    // State Aplikasi Pembeli
+    const [view, setView] = useState('home'); // home, cart, checkout, payment, confirmation, history, seller
+    const [cart, setCart] = useState({}); // { productId: quantity }
+    const [latestOrderId, setLatestOrderId] = useState(null);
+    
+    // State Aplikasi Penjual (Berbagi dengan HistoryView)
+    const [orders, setOrders] = useState([]); 
+    const [totalRevenue, setTotalRevenue] = useState(0);
+
+    // Form Checkout State (Metode Pembayaran & Kurir)
+    const [formData, setFormData] = useState({ 
+        paymentMethod: '', 
+        shippingCourier: '' // State baru untuk Kurir
+    });
+    const [isSubmitting, setIsSubmitting] = useState(false);
+    const [message, setMessage] = useState('');
+
+    // --- FIREBASE INITIALIZATION & AUTH ---
+    useEffect(() => {
+        try {
+            const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+            const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+            const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+            if (Object.keys(firebaseConfig).length === 0) {
+                console.error("Firebase config is missing.");
+                setIsAuthReady(true); 
+                return;
+            }
+
+            const app = initializeApp(firebaseConfig);
+            const firestoreDb = getFirestore(app);
+            const firebaseAuth = getAuth(app);
+            
+            setDb(firestoreDb);
+            setAuth(firebaseAuth);
+
+            const unsubscribe = onAuthStateChanged(firebaseAuth, async (user) => {
+                if (user) {
+                    setUserId(user.uid);
+                    setIsAuthReady(true);
+                } else {
+                    try {
+                        if (initialAuthToken) {
+                            await signInWithCustomToken(firebaseAuth, initialAuthToken);
+                        } else {
+                            await signInAnonymously(firebaseAuth);
+                        }
+                    } catch (error) {
+                        console.error("Authentication failed:", error);
+                        setIsAuthReady(true);
+                    }
+                }
+            });
+
+            return () => unsubscribe();
+        } catch (error) {
+            console.error("Error during Firebase initialization:", error);
+            setIsAuthReady(true);
+        }
+    }, []);
+
+    // --- FIRESTORE REAL-TIME LISTENERS (ORDERS & REVENUE) ---
+    useEffect(() => {
+        if (!db || !userId || !isAuthReady) return;
+
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+
+        // 1. Listen for ALL public orders (for Seller and History view)
+        const ordersRef = collection(db, 'artifacts', appId, 'public', 'data', 'orders');
+        const ordersQuery = query(ordersRef);
+
+        const unsubscribeOrders = onSnapshot(ordersQuery, (snapshot) => {
+            const fetchedOrders = snapshot.docs.map(doc => ({
+                id: doc.id,
+                ...doc.data(),
+                orderDate: doc.data().orderDate?.toDate().toLocaleString('id-ID') || 'N/A',
+                deliveryEstimate: doc.data().deliveryEstimate?.toDate().toLocaleString('id-ID', { day: 'numeric', month: 'long' }) || 'N/A',
+            })).sort((a, b) => new Date(b.orderDate) - new Date(a.orderDate)); // Sort by latest first
+            setOrders(fetchedOrders);
+        }, (error) => {
+            console.error("Error fetching orders:", error);
+        });
+
+        // 2. Listen for Total Revenue
+        const revenueDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'transactions', 'revenue');
+        
+        const unsubscribeRevenue = onSnapshot(revenueDocRef, (docSnapshot) => {
+            if (docSnapshot.exists()) {
+                setTotalRevenue(docSnapshot.data().total || 0);
+            } else {
+                setTotalRevenue(0);
+                setDoc(revenueDocRef, { total: 0 }).catch(err => console.error("Error initializing revenue:", err));
+            }
+        }, (error) => {
+            console.error("Error fetching revenue:", error);
+        });
+
+
+        return () => {
+            unsubscribeOrders();
+            unsubscribeRevenue();
+        };
+    }, [db, userId, isAuthReady]);
+
+    // --- FUNGSI MANAJEMEN KERANJANG ---
+    const totalItemsInCart = useMemo(() => {
+        return Object.values(cart).reduce((sum, quantity) => sum + quantity, 0);
+    }, [cart]);
+
+    const cartTotal = useMemo(() => {
+        return Object.keys(cart).reduce((total, productId) => {
+            const product = PRODUCTS.find(p => p.id === parseInt(productId));
+            return total + (product.price * cart[productId]);
+        }, 0);
+    }, [cart]);
+
+    const getCartItems = useMemo(() => {
+        return Object.keys(cart).map(productId => {
+            const product = PRODUCTS.find(p => p.id === parseInt(productId));
+            return {
+                ...product,
+                quantity: cart[productId],
+                subtotal: product.price * cart[productId]
+            };
+        });
+    }, [cart]);
+
+    const updateCart = (productId, change) => {
+        setCart(prevCart => {
+            const newCart = { ...prevCart };
+            const currentQuantity = newCart[productId] || 0;
+            const newQuantity = currentQuantity + change;
+
+            if (newQuantity <= 0) {
+                delete newCart[productId];
+            } else {
+                newCart[productId] = newQuantity;
+            }
+            return newCart;
+        });
+    };
+
+    // --- FUNGSI PROSES CHECKOUT ---
+    const handleSubmitOrder = async (e) => {
+        e.preventDefault();
+        if (!db || !userId || isSubmitting) return;
+
+        if (totalItemsInCart === 0) {
+            setMessage("Keranjang Anda kosong!");
+            return;
+        }
+
+        if (!buyerDetails.userName || !buyerDetails.phoneNumber || !buyerDetails.address) {
+             setMessage("Detail Pembeli (Nama, Telepon, Alamat) harus diisi!");
+            return;
+        }
+        
+        if (!formData.shippingCourier) {
+            setMessage("Mohon pilih Kurir Pengiriman.");
+            return;
+        }
+
+        setIsSubmitting(true);
+        setMessage('');
+
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const ordersRef = collection(db, 'artifacts', appId, 'public', 'data', 'orders');
+        
+        const deliveryDate = new Date();
+        deliveryDate.setDate(deliveryDate.getDate() + 2);
+        
+        const orderData = {
+            userId: userId,
+            userName: buyerDetails.userName, // Ambil dari detail login pembeli
+            phoneNumber: buyerDetails.phoneNumber, // Ambil dari detail login pembeli
+            address: buyerDetails.address, // Ambil dari detail login pembeli
+            items: getCartItems.map(item => ({
+                id: item.id,
+                name: item.name,
+                quantity: item.quantity,
+                price: item.price
+            })),
+            total: cartTotal,
+            shippingCourier: formData.shippingCourier, // Kurir pengiriman
+            paymentMethod: formData.paymentMethod,
+            orderDate: serverTimestamp(),
+            deliveryEstimate: deliveryDate,
+            status: 'pending', 
+        };
+
+        try {
+            const docRef = await addDoc(ordersRef, orderData);
+            setLatestOrderId(docRef.id);
+            setCart({}); 
+            setIsSubmitting(false);
+            setMessage("Pesanan berhasil dibuat!");
+            setView('payment'); 
+        } catch (error) {
+            console.error("Error submitting order:", error);
+            setMessage("Gagal membuat pesanan. Coba lagi.");
+            setIsSubmitting(false);
+        }
+    };
+
+    // --- FUNGSI SIMULASI PEMBAYARAN SELESAI ---
+    const handlePaymentComplete = async (orderId, amount) => {
+        if (!db) return;
+
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const orderDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'orders', orderId);
+        const revenueDocRef = doc(db, 'artifacts', appId, 'public', 'data', 'transactions', 'revenue');
+
+        try {
+            await updateDoc(orderDocRef, {
+                status: 'paid',
+                paymentTime: serverTimestamp()
+            });
+
+            const currentRevenue = (await getDoc(revenueDocRef)).data()?.total || 0;
+            await setDoc(revenueDocRef, { total: currentRevenue + amount });
+
+            setMessage('Pembayaran berhasil dikonfirmasi! Pesanan akan segera diproses.');
+            setView('confirmation'); 
+        } catch (error) {
+            console.error("Error completing payment:", error);
+            setMessage("Gagal mengkonfirmasi pembayaran.");
+        }
+    };
+
+    // --- FUNGSI WHATSAPP ---
+    const handleWhatsAppOrder = () => {
+        if (totalItemsInCart === 0) {
+            setMessage("Keranjang Anda kosong! Tambahkan produk sebelum memesan via WhatsApp.");
+            return;
+        }
+
+        setMessage('');
+
+        const details = getCartItems.map(item => 
+            `${item.quantity}x ${item.name} (${formatRupiah(item.price)})`
+        ).join('\n');
+
+        // Konstruksi pesan dengan pemisahan yang jelas
+        const fullMessage = encodeURIComponent(
+            `${WHATSAPP_INITIAL_MESSAGE}\n\n` + 
+            `Detail Pesanan Saya:\n` +
+            `${details}\n\n` +
+            `Total Harga: ${formatRupiah(cartTotal)}\n\n` +
+            `Mohon info ketersediaan dan cara pembayarannya. Terima kasih!`
+        );
+
+        const whatsappUrl = `${WHATSAPP_QR_LINK}?text=${fullMessage}`;
+        window.open(whatsappUrl, '_blank');
+    };
+
+    // --- TAMPILAN PERAN & OTENTIKASI BARU ---
+
+    const Input = ({ label, ...props }) => (
+        <div>
+            <label className="block text-sm font-medium text-gray-700">{label}</label>
+            <input 
+                {...props} 
+                className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-pink-500 focus:border-pink-500 sm:text-sm"
+            />
+        </div>
+    );
+    
+    const TextArea = ({ label, ...props }) => (
+        <div>
+            <label className="block text-sm font-medium text-gray-700">{label}</label>
+            <textarea 
+                {...props} 
+                rows="3"
+                className="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-pink-500 focus:border-pink-500 sm:text-sm"
+            />
+        </div>
+    );
+
+    const RoleSelectionView = () => (
+        <div className="p-4 sm:p-6 text-center">
+            <h2 className="text-3xl font-extrabold text-gray-900 mb-6 mt-4">Selamat Datang di Jellylicious!</h2>
+            <p className="text-lg text-gray-600 mb-8">Silakan pilih peran Anda untuk melanjutkan.</p>
+            
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 max-w-md mx-auto">
+                {/* Opsi Pembeli */}
+                <button 
+                    onClick={() => setView('buyer-auth')}
+                    className={`bg-white border-4 border-transparent p-6 rounded-xl shadow-xl hover:shadow-2xl transition transform hover:scale-[1.02] text-center group`}
+                >
+                    <Icon path="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" className={`w-12 h-12 mx-auto mb-3 text-${PRIMARY_COLOR} group-hover:text-pink-700`} />
+                    <h3 className="text-xl font-bold text-gray-800">Pembeli</h3>
+                    <p className="text-sm text-gray-500">Pesan es jelly segar sekarang juga!</p>
+                </button>
+
+                {/* Opsi Penjual */}
+                <button 
+                    onClick={() => setView('seller-auth')}
+                    className={`bg-white border-4 border-transparent p-6 rounded-xl shadow-xl hover:shadow-2xl transition transform hover:scale-[1.02] text-center group`}
+                >
+                    <Icon path="M21 13.255A23.593 23.593 0 0112 15c-3.18 0-6.233-.62-9-1.745M16 16v.01M6 16v.01M12 11.25c2.27 0 4.1-1.83 4.1-4.1S14.27 3.05 12 3.05 7.9 4.88 7.9 7.15c0 2.27 1.83 4.1 4.1 4.1z" className={`w-12 h-12 mx-auto mb-3 text-green-500 group-hover:text-green-700`} />
+                    <h3 className="text-xl font-bold text-gray-800">Penjual</h3>
+                    <p className="text-sm text-gray-500">Kelola pesanan dan lihat pendapatan.</p>
+                </button>
+            </div>
+            <p className="mt-8 text-xs text-gray-400">ID Pengguna Internal: {userId ? userId.substring(0, 8) : 'N/A'}</p>
+        </div>
+    );
+
+    const BuyerAuthView = () => {
+        const [tempDetails, setTempDetails] = useState(buyerDetails);
+        const [error, setError] = useState('');
+
+        const handleBuyerLogin = (e) => {
+            e.preventDefault();
+            setError('');
+
+            if (!tempDetails.userName || !tempDetails.phoneNumber || !tempDetails.address) {
+                setError('Semua kolom (Nama, Telepon, Alamat) wajib diisi.');
+                return;
+            }
+
+            setBuyerDetails(tempDetails);
+            setUserRole('buyer');
+            setView('home'); // Pindah ke halaman produk setelah login
+        };
+
+        return (
+            <div className="p-4 sm:p-6 max-w-md mx-auto">
+                <h2 className={`text-3xl font-extrabold text-${PRIMARY_COLOR} mb-6 border-b pb-2 text-center`}>Login Pembeli</h2>
+                <form onSubmit={handleBuyerLogin} className="space-y-4 bg-white p-6 rounded-xl shadow-lg">
+                    <p className="text-gray-600">Masukkan detail Anda untuk pengiriman.</p>
+                    <Input 
+                        type="text" 
+                        label="Nama Lengkap" 
+                        value={tempDetails.userName} 
+                        onChange={(e) => setTempDetails({...tempDetails, userName: e.target.value})} 
+                        required={true} 
+                        placeholder="Nama Anda"
+                    />
+                    <Input 
+                        type="tel" 
+                        label="Nomor Telepon (WhatsApp)" 
+                        value={tempDetails.phoneNumber} 
+                        onChange={(e) => setTempDetails({...tempDetails, phoneNumber: e.target.value})} 
+                        required={true} 
+                        placeholder="08xxxxxxxxxx"
+                    />
+                    <TextArea 
+                        label="Alamat Lengkap Pengiriman" 
+                        value={tempDetails.address} 
+                        onChange={(e) => setTempDetails({...tempDetails, address: e.target.value})} 
+                        required={true} 
+                        placeholder="Nama jalan, nomor rumah, detail patokan"
+                    />
+                    
+                    {error && <div className="text-red-500 text-sm font-medium p-2 bg-red-100 rounded">{error}</div>}
+
+                    <button 
+                        type="submit"
+                        className={`w-full bg-${PRIMARY_COLOR} text-white font-bold py-3 rounded-xl shadow-lg hover:bg-pink-700 transition`}
+                    >
+                        Mulai Belanja
+                    </button>
+                    <button 
+                        type="button"
+                        onClick={() => setUserRole(null)}
+                        className="w-full text-gray-500 mt-2 text-sm hover:text-pink-600 transition"
+                    >
+                        Pilih Peran Lain
+                    </button>
+                </form>
+            </div>
+        );
+    };
+
+    const SellerAuthView = () => {
+        const [username, setUsername] = useState('');
+        const [password, setPassword] = useState('');
+        const [error, setError] = useState('');
+
+        const handleSellerLogin = (e) => {
+            e.preventDefault();
+            setError('');
+
+            if (username === SELLER_USERNAME && password === SELLER_PASSWORD) {
+                setUserRole('seller');
+                setView('seller'); // Pindah ke dashboard penjual
+            } else {
+                setError('Nama Pengguna atau Kata Sandi salah.');
+            }
+        };
+
+        return (
+            <div className="p-4 sm:p-6 max-w-md mx-auto">
+                <h2 className={`text-3xl font-extrabold text-green-600 mb-6 border-b pb-2 text-center`}>Login Penjual</h2>
+                <div className="bg-yellow-100 text-yellow-800 p-3 rounded-lg mb-4 text-sm font-medium">
+                    <p>Demo Kredensial:</p>
+                    <p>Nama Pengguna: <strong>{SELLER_USERNAME}</strong></p>
+                    <p>Kata Sandi: <strong>{SELLER_PASSWORD}</strong></p>
+                </div>
+                <form onSubmit={handleSellerLogin} className="space-y-4 bg-white p-6 rounded-xl shadow-lg">
+                    <Input 
+                        type="text" 
+                        label="Nama Pengguna" 
+                        value={username} 
+                        onChange={(e) => setUsername(e.target.value)} 
+                        required={true} 
+                        placeholder="esjellyenak"
+                    />
+                    <Input 
+                        type="password" 
+                        label="Kata Sandi" 
+                        value={password} 
+                        onChange={(e) => setPassword(e.target.value)} 
+                        required={true} 
+                        placeholder="Kata Sandi Rahasia"
+                    />
+                    
+                    {error && <div className="text-red-500 text-sm font-medium p-2 bg-red-100 rounded">{error}</div>}
+
+                    <button 
+                        type="submit"
+                        className={`w-full bg-green-600 text-white font-bold py-3 rounded-xl shadow-lg hover:bg-green-700 transition`}
+                    >
+                        Masuk ke Dasbor
+                    </button>
+                    <button 
+                        type="button"
+                        onClick={() => setUserRole(null)}
+                        className="w-full text-gray-500 mt-2 text-sm hover:text-green-600 transition"
+                    >
+                        Pilih Peran Lain
+                    </button>
+                </form>
+            </div>
+        );
+    };
+
+    // 1. Halaman Beranda (Produk) - HANYA DITAMPILKAN UNTUK PEMBELI
+    const HomeView = () => (
+        <div className="p-4 sm:p-6">
+            <div className="bg-blue-100 text-blue-800 p-3 rounded-lg mb-6 shadow-sm">
+                <p className="font-semibold">Selamat Datang, {buyerDetails.userName}!</p>
+                <p className="text-sm">Siap untuk memesan es jelly hari ini? 🍧</p>
+            </div>
+            <h2 className="text-3xl font-extrabold text-gray-900 mb-6 border-b pb-2">Produk Kami <span className="text-pink-500">🎉</span></h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+                {PRODUCTS.map(product => (
+                    <div key={product.id} className="bg-white p-4 rounded-xl shadow-lg hover:shadow-xl transition duration-300 border border-gray-100 flex items-center">
+                        <img 
+                            src={product.img} 
+                            alt={product.name} 
+                            className="w-20 h-20 rounded-lg mr-4 object-cover" 
+                            onError={(e) => { e.target.onerror = null; e.target.src = 'https://placehold.co/100x100/f3f4f6/374151?text=Jelly'; }}
+                        />
+                        <div className="flex-grow">
+                            <h3 className="text-xl font-bold text-gray-800 flex items-center">{product.icon} {product.name}</h3>
+                            <p className="text-sm text-gray-500">Harga per cup:</p>
+                            <p className={`text-xl font-extrabold text-${PRIMARY_COLOR}`}>{formatRupiah(product.price)}</p>
+                        </div>
+                        <button
+                            onClick={() => updateCart(product.id, 1)}
+                            className={`flex-shrink-0 bg-${PRIMARY_COLOR} text-white p-3 rounded-full shadow-lg hover:bg-pink-700 transition transform hover:scale-105`}
+                            aria-label={`Tambah ${product.name} ke keranjang`}
+                        >
+                            <Icon path="M12 4v16m8-8H4" className="w-5 h-5" />
+                        </button>
+                    </div>
+                ))}
+            </div>
+            <div className="mt-8 p-4 bg-yellow-100 border border-yellow-300 rounded-lg text-yellow-800">
+                <p className="font-semibold">Info Penting:</p>
+                <p className="text-sm">Semua harga hanya {formatRupiah(6000)} dan **GRATIS ONGKIR** ke seluruh daerah!</p>
+            </div>
+        </div>
+    );
+
+    // 2. Halaman Keranjang
+    const CartView = () => (
+        <div className="p-4 sm:p-6">
+            <h2 className="text-3xl font-extrabold text-gray-900 mb-6 border-b pb-2">Keranjang Anda ({totalItemsInCart})</h2>
+            
+            {message && (
+                <div className="p-3 mb-4 bg-red-100 text-red-700 rounded-lg font-medium text-sm">
+                    {message}
+                </div>
+            )}
+
+            {totalItemsInCart === 0 ? (
+                <div className="text-center p-10 bg-white rounded-xl shadow-lg">
+                    <p className="text-gray-500 mb-4">Keranjang kosong. Yuk, tambahkan Es Jelly favoritmu!</p>
+                    <button onClick={() => setView('home')} className={`bg-${PRIMARY_COLOR} text-white font-semibold py-2 px-4 rounded-full hover:bg-pink-700 transition`}>
+                        Mulai Belanja
+                    </button>
+                </div>
+            ) : (
+                <>
+                    <div className="space-y-4 mb-6">
+                        {getCartItems.map(item => (
+                            <div key={item.id} className="flex items-center bg-white p-3 rounded-lg shadow-sm border border-gray-100">
+                                <img 
+                                    src={item.img} 
+                                    alt={item.name} 
+                                    className="w-12 h-12 rounded-md mr-4 object-cover" 
+                                    onError={(e) => { e.target.onerror = null; e.target.src = 'https://placehold.co/100x100/f3f4f6/374151?text=Jelly'; }}
+                                />
+                                <div className="flex-grow">
+                                    <h4 className="font-semibold text-gray-800">{item.name}</h4>
+                                    <p className="text-sm text-gray-500">{formatRupiah(item.price)} x {item.quantity}</p>
+                                </div>
+                                <div className="flex items-center space-x-2">
+                                    <button onClick={() => updateCart(item.id, -1)} className="p-1 text-gray-500 hover:text-red-500 transition">
+                                        <Icon path="M15 12H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z" className="w-5 h-5" />
+                                    </button>
+                                    <span className="font-bold text-gray-800 w-6 text-center">{item.quantity}</span>
+                                    <button onClick={() => updateCart(item.id, 1)} className={`p-1 text-${PRIMARY_COLOR} hover:text-pink-700 transition`}>
+                                        <Icon path="M12 9v6m3-3H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z" className="w-5 h-5" />
+                                    </button>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+
+                    <div className="bg-white p-5 rounded-xl shadow-lg sticky bottom-0 border-t border-gray-200">
+                        <div className="flex justify-between items-center mb-3">
+                            <span className="text-lg font-medium text-gray-600">Total Harga:</span>
+                            <span className={`text-2xl font-extrabold text-${PRIMARY_COLOR}`}>{formatRupiah(cartTotal)}</span>
+                        </div>
+                        <p className="text-xs text-green-600 mb-4 font-bold">🎉 GRATIS ONGKIR ke Semua Daerah!</p>
+                        
+                        <div className="space-y-3">
+                            <button 
+                                onClick={() => setView('checkout')}
+                                className={`w-full bg-${PRIMARY_COLOR} text-white font-bold py-3 rounded-xl shadow-xl hover:bg-pink-700 transition transform hover:scale-[1.01]`}
+                            >
+                                Lanjutkan ke Pembayaran (Online/Cash)
+                            </button>
+                            <button 
+                                onClick={handleWhatsAppOrder}
+                                className="w-full bg-green-500 text-white font-bold py-3 rounded-xl shadow-xl hover:bg-green-600 transition flex items-center justify-center space-x-2"
+                            >
+                                <Icon path="M17 8h2a2 2 0 012 2v6a2 2 0 01-2 2h-2v4l-4-4H9a2 2 0 01-2-2V8a2 2 0 012-2h6a2 2 0 012 2z" className="w-5 h-5"/>
+                                <span>Pesan via WhatsApp (Fast Response)</span>
+                            </button>
+                        </div>
+                    </div>
+                </>
+            )}
+        </div>
+    );
+
+    // 3. Halaman Checkout (Form) - FORM LEBIH RINGKAS
+    const CheckoutView = () => (
+        <div className="p-4 sm:p-6">
+            <h2 className="text-3xl font-extrabold text-gray-900 mb-6 border-b pb-2">Konfirmasi & Pembayaran</h2>
+            
+            <form onSubmit={handleSubmitOrder} className="space-y-6 bg-white p-6 rounded-xl shadow-lg">
+                
+                {message && (
+                    <div className={`p-3 mb-4 ${formData.shippingCourier && formData.paymentMethod ? 'bg-red-100 text-red-700' : 'bg-yellow-100 text-yellow-700'} rounded-lg font-medium text-sm`}>
+                        {message}
+                    </div>
+                )}
+                
+                <h3 className="text-xl font-semibold text-gray-700 mb-4">1. Detail Pengiriman Anda</h3>
+                <div className="p-4 bg-gray-50 rounded-lg border border-gray-200">
+                    <DetailRow label="Nama Penerima" value={buyerDetails.userName} />
+                    <DetailRow label="Nomor Telepon" value={buyerDetails.phoneNumber} />
+                    <p className="text-sm font-medium text-gray-700 mt-2">Alamat Lengkap:</p>
+                    <p className="text-sm text-gray-600 font-semibold">{buyerDetails.address}</p>
+                    <p className="text-xs text-red-500 mt-2">Ini adalah alamat yang Anda masukkan saat login. Jika salah, silakan Keluar dan masuk kembali.</p>
+                </div>
+                
+                {/* Bagian Baru: Pilihan Kurir Pengiriman */}
+                <h3 className="text-xl font-semibold text-gray-700 mb-4 pt-4 border-t">2. Pilih Kurir Pengiriman</h3>
+                <div className="space-y-3">
+                    {COURIERS.map((courier) => (
+                        <ShippingOption 
+                            key={courier.name} 
+                            courier={courier.name}
+                            icon={courier.icon}
+                            fee={courier.fee}
+                            selectedCourier={formData.shippingCourier}
+                            onSelect={() => setFormData({...formData, shippingCourier: courier.name})}
+                        />
+                    ))}
+                </div>
+
+                <h3 className="text-xl font-semibold text-gray-700 mb-4 pt-4 border-t">3. Pilih Metode Pembayaran</h3>
+                
+                <div className="space-y-3">
+                    <div className="font-medium text-gray-500 pt-2">E-Wallet:</div>
+                    {E_WALLETS.map((method) => (
+                        <PaymentOption 
+                            key={method.name} 
+                            method={method.name}
+                            icon={method.icon}
+                            selectedMethod={formData.paymentMethod}
+                            onSelect={() => setFormData({...formData, paymentMethod: method.name})}
+                        />
+                    ))}
+
+                    <div className="font-medium text-gray-500 pt-4 border-t">Transfer Bank:</div>
+                    {BANK_TRANSFERS.map((method) => (
+                        <PaymentOption 
+                            key={method.name} 
+                            method={method.name}
+                            icon={method.icon}
+                            selectedMethod={formData.paymentMethod}
+                            onSelect={() => setFormData({...formData, paymentMethod: method.name})}
+                        />
+                    ))}
+                </div>
+
+                <div className="mt-8 pt-4 border-t">
+                    <h3 className="text-lg font-semibold text-gray-700 mb-2">Ringkasan Pesanan</h3>
+                    <div className="flex justify-between text-sm text-gray-600 mb-1">
+                        <span>Subtotal Produk:</span>
+                        <span className="font-semibold">{formatRupiah(cartTotal)}</span>
+                    </div>
+                    <div className="flex justify-between text-sm text-green-600 font-bold mb-2">
+                        <span>Biaya Kirim ({formData.shippingCourier || 'Pilih Kurir'}):</span>
+                        <span>GRATIS (Rp 0)</span>
+                    </div>
+
+                    <div className="flex justify-between items-center font-bold text-xl border-t pt-2">
+                        <span>Total Bayar:</span>
+                        <span className={`text-${PRIMARY_COLOR}`}>{formatRupiah(cartTotal)}</span>
+                    </div>
+                </div>
+
+                <button 
+                    type="submit"
+                    disabled={isSubmitting || !formData.paymentMethod || !formData.shippingCourier}
+                    className={`w-full ${isSubmitting || !formData.paymentMethod || !formData.shippingCourier ? 'bg-gray-400' : `bg-${PRIMARY_COLOR} hover:bg-pink-700`} text-white font-bold py-3 rounded-xl transition shadow-lg`}
+                >
+                    {isSubmitting ? 'Memproses Pesanan...' : 'Buat Pesanan Sekarang'}
+                </button>
+            </form>
+        </div>
+    );
+
+    const PaymentOption = ({ method, icon, selectedMethod, onSelect }) => (
+        <div 
+            onClick={onSelect} 
+            className={`flex items-center p-3 rounded-lg border cursor-pointer transition duration-200 
+                ${selectedMethod === method ? `border-${PRIMARY_COLOR} bg-${BG_COLOR}` : 'border-gray-200 hover:bg-gray-50'}`}
+        >
+            <span className="text-xl mr-3">{icon}</span>
+            <span className="font-medium text-gray-800 flex-grow">{method}</span>
+            {selectedMethod === method && (
+                <svg xmlns="http://www.w3.org/2000/svg" className={`h-6 w-6 text-${PRIMARY_COLOR}`} viewBox="0 0 20 20" fill="currentColor">
+                    <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
+                </svg>
+            )}
+        </div>
+    );
+    
+    const ShippingOption = ({ courier, icon, fee, selectedCourier, onSelect }) => (
+        <div 
+            onClick={onSelect} 
+            className={`flex items-center p-3 rounded-lg border cursor-pointer transition duration-200 
+                ${selectedCourier === courier ? 'border-indigo-500 bg-indigo-50' : 'border-gray-200 hover:bg-gray-50'}`}
+        >
+            <span className="text-xl mr-3">{icon}</span>
+            <div className="flex-grow">
+                <span className="font-medium text-gray-800 block">{courier}</span>
+                <span className="text-xs font-bold text-green-600">GRATIS ONGKIR</span>
+            </div>
+            {selectedCourier === courier && (
+                <svg xmlns="http://www.w3.org/2000/svg" className={`h-6 w-6 text-indigo-500`} viewBox="0 0 20 20" fill="currentColor">
+                    <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" />
+                </svg>
+            )}
+        </div>
+    );
+
+    // 4. Halaman Detail Pembayaran (QRIS/Bank)
+    const PaymentDetailsView = () => {
+        const order = orders.find(o => o.id === latestOrderId);
+        if (!order) {
+            return (
+                <div className="p-6 text-center">
+                    <p className="text-red-500">Order tidak ditemukan. Silakan kembali ke Beranda.</p>
+                    <button onClick={() => setView('home')} className="mt-4 text-pink-500">Kembali ke Beranda</button>
+                </div>
+            );
+        }
+        
+        const paymentDetails = getPaymentDetails(order.paymentMethod);
+        const isEWallet = paymentDetails?.type === 'ewallet';
+
+        return (
+            <div className="p-4 sm:p-6">
+                <h2 className="text-3xl font-extrabold text-gray-900 mb-6 border-b pb-2">Bayar dengan {order.paymentMethod}</h2>
+                <div className="bg-white p-6 rounded-xl shadow-lg">
+                    <div className="text-center mb-6">
+                        <p className="text-xl font-bold text-gray-800 mb-1">Total yang Harus Dibayar:</p>
+                        <p className={`text-4xl font-extrabold text-${PRIMARY_COLOR}`}>{formatRupiah(order.total)}</p>
+                        <p className="text-sm text-red-500 mt-1">Harap bayar sebelum: {new Date(Date.now() + 3600000).toLocaleTimeString('id-ID')} (1 jam)</p>
+                    </div>
+
+                    {isEWallet && (
+                        <div className="border p-4 rounded-lg bg-yellow-50 border-yellow-200">
+                            <h3 className="text-xl font-semibold text-gray-700 mb-3">Detail E-Wallet (QRIS)</h3>
+                            <p className="text-sm font-medium text-gray-600 mb-2">Pindai atau Transfer ke:</p>
+                            
+                            <div className="bg-indigo-50 p-4 rounded-lg mb-6 border border-indigo-200">
+                                <div className="flex justify-between items-center mb-3">
+                                    <span className="text-sm font-medium text-gray-500">Atas Nama</span>
+                                    <span className="text-lg font-bold text-gray-900">{paymentDetails.qrName}</span>
+                                </div>
+                                <div className="flex justify-between items-center border-t pt-3 border-indigo-100">
+                                    <span className="text-sm font-medium text-gray-500">Nomor Telepon</span>
+                                    <span className="text-lg font-bold text-indigo-600">{paymentDetails.qrPhone}</span>
+                                </div>
+                            </div>
+                            
+                            <div className="text-center mb-4">
+                                <p className="text-gray-600 mb-2 font-medium">Kode QRIS (Multi-Payment):</p>
+                                <img 
+                                    src="https://placehold.co/250x250/f9a8d4/9d174d?text=QRIS+ESYA+MAHARANI" 
+                                    alt="Kode QRIS Placeholder"
+                                    className="w-48 h-48 rounded-lg mx-auto shadow-md"
+                                />
+                                <p className="text-xs text-red-500 mt-2">*Kode QRIS ini adalah placeholder. Gunakan QRIS asli Anda.</p>
+                            </div>
+                        </div>
+                    )}
+
+                    {!isEWallet && paymentDetails && (
+                         <div className="border p-4 rounded-lg bg-green-50 border-green-200">
+                            <h3 className="text-xl font-semibold text-gray-700 mb-3">Detail Transfer Bank ({order.paymentMethod})</h3>
+                            <div className="flex justify-between items-center mb-2">
+                                <span className="text-sm font-medium text-gray-500">Nomor Rekening</span>
+                                <span className="text-lg font-bold text-gray-900">{paymentDetails.number}</span>
+                            </div>
+                            <div className="flex justify-between items-center">
+                                <span className="text-sm font-medium text-gray-500">Atas Nama</span>
+                                <span className="text-lg font-bold text-gray-900">{paymentDetails.owner}</span>
+                            </div>
+                        </div>
+                    )}
+                    
+                    <button 
+                        onClick={() => handlePaymentComplete(order.id, order.total)}
+                        className={`w-full bg-green-500 text-white font-bold py-3 rounded-xl shadow-lg mt-6 hover:bg-green-600 transition`}
+                    >
+                        <Icon path="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" className="w-5 h-5 inline-block mr-2" />
+                        Saya Sudah Bayar (Konfirmasi)
+                    </button>
+                    <p className="text-center text-sm text-gray-500 mt-3">Pesanan Anda akan dikirim setelah pembayaran terkonfirmasi.</p>
+                </div>
+            </div>
+        );
+    }
+
+    // 5. Halaman Konfirmasi Pesanan (Receipt)
+    const ConfirmationView = () => {
+        const order = orders.find(o => o.id === latestOrderId);
+        if (!order) return <div className="p-6 text-center">Loading...</div>;
+
+        const firstItem = order.items[0];
+        const product = PRODUCTS.find(p => p.id === firstItem.id);
+
+        return (
+            <div className="p-4 sm:p-6">
+                <div className="bg-white p-6 rounded-xl shadow-2xl border-t-8 border-green-500">
+                    <div className="text-center mb-6">
+                        <Icon path="M5 13l4 4L19 7" className="w-16 h-16 text-green-500 mx-auto" />
+                        <h2 className="text-3xl font-extrabold text-gray-900 mt-3">Pembayaran Berhasil!</h2>
+                        <p className="text-gray-600">Pesanan Anda **{order.id.substring(0, 8)}** sedang diproses.</p>
+                    </div>
+
+                    <div className="mb-6 p-4 border border-gray-200 rounded-lg">
+                        <h3 className="text-xl font-bold text-gray-800 mb-2">Estimasi Pengiriman</h3>
+                        <div className="flex items-center text-lg font-semibold text-indigo-600">
+                            <Icon path="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" className="w-6 h-6 mr-2" />
+                            <span>Tiba: {order.deliveryEstimate}</span>
+                        </div>
+                        <p className="text-sm text-gray-500 mt-1">Dikirim via <strong>{order.shippingCourier}</strong> ke: {order.address}</p>
+                    </div>
+
+                    <h3 className="text-xl font-bold text-gray-800 mb-4 border-b pb-2">Detail Pesanan</h3>
+                    
+                    {product && (
+                        <div className="flex items-center mb-4 p-3 bg-pink-50 rounded-lg">
+                            <img 
+                                src={product.img} 
+                                alt={product.name} 
+                                className="w-16 h-16 rounded-lg mr-4 object-cover" 
+                                onError={(e) => { e.target.onerror = null; e.target.src = 'https://placehold.co/100x100/f3f4f6/374151?text=Jelly'; }}
+                            />
+                            <div>
+                                <p className="font-semibold text-gray-700">Produk Utama:</p>
+                                <p className="text-lg font-bold">{product.name} (+{order.items.length - 1} Varian Lain)</p>
+                            </div>
+                        </div>
+                    )}
+
+                    <div className="space-y-2 text-gray-700">
+                        <DetailRow label="Tanggal Pesan" value={order.orderDate} />
+                        <DetailRow label="Kurir Pengiriman" value={<span className="font-bold text-indigo-600">{order.shippingCourier} (Gratis)</span>} />
+                        <DetailRow label="Metode Bayar" value={order.paymentMethod} />
+                        <DetailRow label="Nama Penerima" value={order.userName} />
+                        <DetailRow label="Total Bayar" value={<span className={`text-${PRIMARY_COLOR} font-extrabold`}>{formatRupiah(order.total)}</span>} />
+                    </div>
+
+                    <button 
+                        onClick={() => setView('history')}
+                        className={`w-full bg-${PRIMARY_COLOR} text-white font-bold py-3 rounded-xl shadow-lg mt-6 hover:bg-pink-700 transition`}
+                    >
+                        Lihat Riwayat Global Pembelian
+                    </button>
+                </div>
+            </div>
+        );
+    }
+    
+    const DetailRow = ({ label, value }) => (
+        <div className="flex justify-between border-b pb-1">
+            <span className="text-sm text-gray-500">{label}</span>
+            <span className="font-semibold">{value}</span>
+        </div>
+    );
+
+    // 6. Halaman Riwayat Global Pembelian (Semua Pesanan)
+    const HistoryView = () => {
+        const allOrders = orders;
+
+        return (
+            <div className="p-4 sm:p-6">
+                <h2 className="text-3xl font-extrabold text-gray-900 mb-3 border-b pb-2">Riwayat Global Pembelian <span className="text-indigo-500">🌍</span></h2>
+                <p className="text-gray-600 mb-6">Berikut adalah daftar lengkap semua pesanan yang masuk ke toko Jellylicious.</p>
+                
+                {allOrders.length === 0 ? (
+                    <div className="text-center p-10 bg-white rounded-xl shadow-lg">
+                        <p className="text-gray-500 mb-4">Belum ada riwayat pembelian publik.</p>
+                        <button onClick={() => setView('home')} className={`bg-${PRIMARY_COLOR} text-white font-semibold py-2 px-4 rounded-full hover:bg-pink-700 transition`}>
+                            Mulai Belanja
+                        </button>
+                    </div>
+                ) : (
+                    <div className="space-y-4">
+                        {allOrders.map(order => (
+                            <OrderCard key={order.id} order={order} isUserView={true} showFullDetail={true} />
+                        ))}
+                    </div>
+                )}
+            </div>
+        );
+    };
+
+    // 7. Halaman Dasbor Penjual
+    const SellerDashboardView = () => (
+        <div className="p-4 sm:p-6">
+            <h2 className="text-3xl font-extrabold text-gray-900 mb-6 border-b pb-2">Dashboard Penjual <span className="text-green-500">📈</span></h2>
+            
+            {/* Kartu Uang Diterima */}
+            <div className="bg-white p-6 rounded-xl shadow-2xl mb-6 border-l-8 border-green-500">
+                <p className="text-lg font-medium text-gray-500">Total Uang Diterima (Umpan Langsung)</p>
+                <p className={`text-4xl font-extrabold text-green-600 mt-1`}>
+                    {formatRupiah(totalRevenue)}
+                </p>
+                <p className="text-sm text-gray-500 mt-2">Dari {orders.filter(o => o.status === 'paid').length} transaksi yang lunas.</p>
+            </div>
+
+            {/* Riwayat Pembelian Masuk */}
+            <h3 className="text-2xl font-semibold text-gray-800 mb-2">Pembelian Masuk ({orders.length})</h3>
+            <p className="text-sm text-gray-500 mb-4 font-medium">Umpan langsung dari semua pesanan yang masuk. **Diperbarui Otomatis**.</p>
+            
+            {orders.length === 0 ? (
+                <p className="text-gray-500 p-4 bg-white rounded-lg shadow">Belum ada pesanan masuk.</p>
+            ) : (
+                <div className="space-y-4">
+                    {orders.map(order => (
+                        <OrderCard key={order.id} order={order} isUserView={false} showFullDetail={true} />
+                    ))}
+                </div>
+            )}
+        </div>
+    );
+
+    const OrderCard = ({ order, isUserView, showFullDetail }) => {
+        const statusClass = order.status === 'paid' ? 'bg-green-100 text-green-700' : 
+                            order.status === 'pending' ? 'bg-yellow-100 text-yellow-700' : 'bg-gray-100 text-gray-700';
+        
+        return (
+            <div className="bg-white p-4 rounded-xl shadow-md border border-gray-100">
+                <div className="flex justify-between items-center border-b pb-2 mb-2">
+                    <span className="font-bold text-gray-800">#{order.id.substring(0, 8)}</span>
+                    <span className={`text-xs font-semibold px-3 py-1 rounded-full ${statusClass}`}>
+                        {order.status === 'paid' ? 'Lunas' : order.status === 'pending' ? 'Menunggu Bayar' : 'Selesai'}
+                    </span>
+                </div>
+
+                <div className="text-sm space-y-1">
+                    {/* Tampilkan Nama dan Phone hanya di Seller View (isUserView === false) */}
+                    {!isUserView && showFullDetail && (
+                        <p><strong>Pembeli:</strong> {order.userName} ({order.phoneNumber})</p>
+                    )}
+                    {/* Di HistoryView (isUserView === true), tampilkan hanya nama dan ID pengguna */}
+                    {isUserView && showFullDetail && (
+                        <p><strong>Pembeli:</strong> {order.userName} (ID Pengguna: {order.userId.substring(0, 8)})</p>
+                    )}
+
+                    <p><strong>Tanggal:</strong> {order.orderDate}</p>
+                    <p>
+                        <strong>Pengiriman:</strong> via {order.shippingCourier || 'N/A'} (Est. Tiba {order.deliveryEstimate})
+                    </p>
+                    <p><strong>Metode Bayar:</strong> {order.paymentMethod}</p>
+                    {(isUserView || userRole === 'seller') && showFullDetail && (
+                        <p className="text-xs text-gray-400 truncate">Alamat: {order.address}</p>
+                    )}
+                </div>
+
+                <div className="mt-3 border-t pt-2">
+                    <p className="font-semibold text-gray-700 mb-1">Produk Dipesan:</p>
+                    <ul className="text-xs space-y-0.5">
+                        {order.items.map((item, index) => (
+                            <li key={index} className="text-gray-600">
+                                {item.name} x {item.quantity} ({formatRupiah(item.price * item.quantity)})
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+                
+                <div className="flex justify-between mt-3 pt-2 border-t">
+                    <span className="font-bold text-base text-gray-800">Total:</span>
+                    <span className={`font-extrabold text-lg text-${PRIMARY_COLOR}`}>{formatRupiah(order.total)}</span>
+                </div>
+            </div>
+        );
+    };
+
+    // --- RENDER VIEW UTAMA ---
+    const renderView = () => {
+        if (!isAuthReady) {
+            return <div className="p-10 text-center text-lg text-gray-500">Memuat Aplikasi...</div>;
+        }
+
+        // 1. Jika peran belum dipilih, tampilkan halaman pemilihan peran
+        if (!userRole) {
+            if (view === 'buyer-auth') return <BuyerAuthView />;
+            if (view === 'seller-auth') return <SellerAuthView />;
+            return <RoleSelectionView />;
+        }
+        
+        // 2. Jika peran adalah penjual, hanya tampilkan dasbor
+        if (userRole === 'seller') {
+             return <SellerDashboardView />;
+        }
+
+        // 3. Jika peran adalah pembeli, gunakan sistem navigasi normal
+        if (userRole === 'buyer') {
+            switch (view) {
+                case 'home':
+                    return <HomeView />;
+                case 'cart':
+                    return <CartView />;
+                case 'checkout':
+                    return <CheckoutView />;
+                case 'payment':
+                    // Pastikan order terbaru ada sebelum pindah ke PaymentDetailsView
+                    if (!latestOrderId) return <CartView />; 
+                    return <PaymentDetailsView />;
+                case 'confirmation':
+                    return <ConfirmationView />;
+                case 'history':
+                    return <HistoryView />;
+                default:
+                    return <HomeView />;
+            }
+        }
+        
+        // Fallback
+        return <RoleSelectionView />;
+    };
+
+    return (
+        <div className={`min-h-screen bg-${BG_COLOR} font-sans`}>
+            <div className="max-w-xl mx-auto flex flex-col min-h-screen">
+                <AppHeader 
+                    currentView={view} 
+                    setView={setView} 
+                    cartItemCount={totalItemsInCart} 
+                    userRole={userRole}
+                    setUserRole={setUserRole}
+                />
+                
+                <main className="flex-grow">
+                    {renderView()}
+                </main>
+
+                <AppFooter />
+            </div>
+        </div>
+    );
+};
+
+export default App;
